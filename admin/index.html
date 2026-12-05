@@ -27,7 +27,7 @@
     <section id="login-panel" class="panel" style="display:none;">
       <h2>Logga in</h2>
       <p class="subtitle" style="margin-bottom:16px;">
-        Logga in med Google eller med din e-postadress och lösenord.
+        Logga in med Google eller med ditt tilldelade e-postkonto och lösenord. Nya konton skapas av administratör.
       </p>
 
       <div style="margin-bottom:20px;">
@@ -41,11 +41,10 @@
       <input id="login-email" type="email" placeholder="namn@exempel.se">
 
       <label for="login-password">Lösenord</label>
-      <input id="login-password" type="password" placeholder="Minst 6 tecken">
+      <input id="login-password" type="password" placeholder="Ditt lösenord">
 
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
         <button id="email-login-btn" type="button">Logga in</button>
-        <button id="email-register-btn" class="secondary" type="button">Skapa konto med denna e-post</button>
         <button id="reset-pw-btn" class="warning small" type="button">Glömt lösenord</button>
       </div>
 
@@ -66,7 +65,6 @@
       watchAuth,
       loginWithGoogle,
       loginWithEmail,
-      registerWithEmail,
       resetPassword,
       logout,
       canAccessCompetition
@@ -96,19 +94,6 @@
       loginMsg.className = "";
       try {
         await loginWithEmail(getEmailInput(), getPwInput());
-      } catch (e) {
-        loginMsg.textContent = e.message;
-        loginMsg.className = "err";
-      }
-    });
-
-    document.getElementById("email-register-btn").addEventListener("click", async () => {
-      loginMsg.textContent = "";
-      loginMsg.className = "";
-      try {
-        await registerWithEmail(getEmailInput(), getPwInput());
-        loginMsg.textContent = "✓ Konto skapat och inloggat.";
-        loginMsg.className = "ok";
       } catch (e) {
         loginMsg.textContent = e.message;
         loginMsg.className = "err";
@@ -153,7 +138,7 @@
 
       if (!access.role) {
         roleSummary.innerHTML = `
-          <p class="err">Ditt konto (${escapeHtml(user.email)}) har ännu ingen roll i systemet. Kontrollera roll/inbjudan i databasen eller be en administratör lägga till din e-postadress.</p>
+          <p class="err">Ditt konto (${escapeHtml(user.email)}) har ännu ingen roll i systemet. Kontakta en administratör för att få behörighet.</p>
         `;
         compList.innerHTML = "";
         return;

@@ -1,11 +1,11 @@
 export const firebaseConfig = {
-  apiKey: "xxxx",
-  authDomain: "xx.firebaseapp.com",
-  databaseURL: "https://xx",
-  projectId: "xx",
-  storageBucket: "xx",
-  messagingSenderId: "x",
-  appId: "xx"
+  apiKey: "AIzaSyB3aQC-rmIsRDNHJNdimiNFpam-3__XfRw",
+  authDomain: "startordning.firebaseapp.com",
+  databaseURL: "https://startordning-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "startordning",
+  storageBucket: "startordning.firebasestorage.app",
+  messagingSenderId: "629089959001",
+  appId: "1:629089959001:web:66d286bfa97b0463320548"
 };
 
 export function emailToKey(email) {

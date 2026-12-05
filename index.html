@@ -46,6 +46,7 @@
     const selectedPoolFilter = params.get("pool") || "all";
 
     let cachedPublic = null;
+    let hasLoadedOnce = false;
 
     function teamCardHtml(label, item, extraClass = "") {
       if (!item) {
@@ -161,7 +162,12 @@
     function renderHome(publicData) {
       const comps = Object.entries(publicData?.competitions || {});
       if (comps.length === 0) {
-        appEl.innerHTML = `<div class="panel empty">Inga aktiva tävlingar publicerade just nu.</div>`;
+        appEl.innerHTML = `
+          <div class="panel">
+            <h2 style="margin-bottom:8px; text-transform:none; letter-spacing:0;">Inga planerade tävlingar just nu</h2>
+            <p class="empty">Det finns inga aktiva eller schemalagda tävlingar publicerade i nuläget. Sidan uppdateras automatiskt var 15:e sekund.</p>
+          </div>
+        `;
         return;
       }
 
@@ -235,11 +241,11 @@
     }
 
     function renderAll() {
-      if (!cachedPublic) return;
+      const dataToRender = cachedPublic && typeof cachedPublic === "object" ? cachedPublic : { competitions: {}, pools: {} };
       if (selectedCompId) {
-        renderCompetition(cachedPublic, selectedCompId);
+        renderCompetition(dataToRender, selectedCompId);
       } else {
-        renderHome(cachedPublic);
+        renderHome(dataToRender);
       }
     }
 
@@ -247,7 +253,9 @@
       try {
         const res = await fetch(`${REST_BASE}/public.json`, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        cachedPublic = await res.json();
+        const json = await res.json();
+        cachedPublic = json && typeof json === "object" ? json : { competitions: {}, pools: {} };
+        hasLoadedOnce = true;
         const now = new Date().toLocaleTimeString("sv-SE");
         pollStatusEl.innerHTML = `● Uppdaterad via REST (${now}) · Synkar var 15:e sekund`;
         pollStatusEl.className = "poll-indicator ok";
@@ -256,6 +264,9 @@
         const now = new Date().toLocaleTimeString("sv-SE");
         pollStatusEl.innerHTML = `⚠ Kunde inte nå servern (${now}) – försöker igen var 15:e sekund`;
         pollStatusEl.className = "poll-indicator err";
+        if (!hasLoadedOnce) {
+          renderHome({ competitions: {}, pools: {} });
+        }
       }
     }
 

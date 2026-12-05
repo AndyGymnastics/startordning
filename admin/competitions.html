@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Admin Tävling – Startordning</title>
+  <link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+  <div class="container-narrow">
+    <header>
+      <div>
+        <h1>Admin Tävling</h1>
+        <div id="user-info" class="subtitle">Ansluter...</div>
+      </div>
+      <nav>
+        <a class="nav-link" href="index.html">Start</a>
+        <a class="nav-link active" href="competitions.html">Admin tävling</a>
+        <a class="nav-link" href="pools.html">Admin pool</a>
+        <a class="nav-link" href="teams.html">Admin lag i pool</a>
+        <a class="nav-link" href="../index.html">Publik vy</a>
+        <button id="logout-btn" class="secondary small" type="button">Logga ut</button>
+      </nav>
+    </header>
+
+    <div id="guard-msg" class="panel" style="display:none;"></div>
+
+    <div id="admin-content" style="display:none;">
+      <section class="panel">
+        <h2>Skapa / Uppdatera tävling</h2>
+        <input type="hidden" id="comp-id">
+        <div class="grid-2">
+          <div>
+            <label for="comp-name">Tävlingsnamn *</label>
+            <input id="comp-name" type="text" placeholder="T.ex. Regionsmästerskapen Trupp">
+          </div>
+          <div>
+            <label for="comp-organizer">Arrangör (text på bricka)</label>
+            <input id="comp-organizer" type="text" placeholder="T.ex. Nynäshamns GF">
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="comp-venue">Plats / Hall</label>
+            <input id="comp-venue" type="text" placeholder="T.ex. Värmdö Sporthall">
+          </div>
+          <div>
+            <label for="comp-published">Visa på publika startsidan</label>
+            <select id="comp-published">
+              <option value="true">Ja (aktiv/synlig på startsidan)</option>
+              <option value="false">Nej (dold/arkiverad)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="comp-start-date">Startdatum</label>
+            <input id="comp-start-date" type="date">
+          </div>
+          <div>
+            <label for="comp-start-time">Starttid</label>
+            <input id="comp-start-time" type="time">
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="comp-end-date">Slutdatum</label>
+            <input id="comp-end-date" type="date">
+          </div>
+          <div>
+            <label for="comp-end-time">Sluttid</label>
+            <input id="comp-end-time" type="time">
+          </div>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button id="save-comp-btn" type="button">Spara tävling</button>
+          <button id="clear-comp-btn" class="secondary" type="button">Rensa formulär</button>
+        </div>
+        <div id="comp-msg" style="margin-top:10px;"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Befintliga tävlingar</h2>
+        <div id="competitions-table"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Användare & Arrangörsbehörigheter</h2>
+        <div class="grid-2">
+          <div>
+            <label for="role-email">E-postadress</label>
+            <input id="role-email" type="email" placeholder="namn@exempel.se">
+          </div>
+          <div>
+            <label for="role-type">Roll</label>
+            <select id="role-type">
+              <option value="organizer">Arrangör</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
+        </div>
+        <label>Tilldelade tävlingar (för arrangör – flera kan väljas)</label>
+        <div id="role-comp-checkboxes" style="display:flex; flex-wrap:wrap; gap:14px; margin-bottom:14px;"></div>
+        <button id="save-role-btn" type="button">Spara användarroll</button>
+        <div id="role-msg" style="margin-top:10px;"></div>
+        <div id="roles-table" style="margin-top:16px;"></div>
+      </section>
+    </div>
+  </div>
+
+  <script type="module">
+    import { ref, get, set, update, remove } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-database.js";
+    import { db, watchAuth, logout } from "../js/auth.js";
+    import { emailToKey, escapeHtml, slugId } from "../js/firebase-config.js";
+
+    const userInfo = document.getElementById("user-info");
+    const guardMsg = document.getElementById("guard-msg");
+    const adminContent = document.getElementById("admin-content");
+
+    let competitionsCache = {};
+    let invitesCache = {};
+    let activeRolesCache = {};
+
+    document.getElementById("logout-btn").addEventListener("click", () => logout());
+
+    async function syncPublicCompetitions() {
+      const snap = await get(ref(db, "competitions"));
+      const all = snap.val() || {};
+      const pubComps = {};
+      for (const [cid, c] of Object.entries(all)) {
+        if (c && c.published !== false) {
+          pubComps[cid] = {
+            name: c.name || cid,
+            venue: c.venue || "",
+            organizer: c.organizer || "",
+            startDate: c.startDate || "",
+            startTime: c.startTime || "",
+            endDate: c.endDate || "",
+            endTime: c.endTime || ""
+          };
+        }
+      }
+      await set(ref(db, "public/competitions"), pubComps);
+    }
+
+    function renderRoleCheckboxes(selectedIds = {}) {
+      const box = document.getElementById("role-comp-checkboxes");
+      const entries = Object.entries(competitionsCache);
+      if (!entries.length) {
+        box.innerHTML = `<span class="empty">Skapa en tävling först.</span>`;
+        return;
+      }
+      box.innerHTML = entries.map(([cid, c]) => {
+        const checked = selectedIds[cid] ? "checked" : "";
+        return `
+          <label style="display:inline-flex; align-items:center; gap:6px; margin:0; cursor:pointer;">
+            <input type="checkbox" class="role-comp-cb" value="${escapeHtml(cid)}" ${checked} style="width:auto; margin:0;">
+            <span>${escapeHtml(c.name || cid)}</span>
+          </label>
+        `;
+      }).join("");
+    }
+
+    function renderCompetitionsTable() {
+      const wrap = document.getElementById("competitions-table");
+      const entries = Object.entries(competitionsCache);
+      if (!entries.length) {
+        wrap.innerHTML = `<div class="empty">Inga tävlingar skapade ännu.</div>`;
+        return;
+      }
+      wrap.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>Namn</th>
+              <th>Datum & Tid</th>
+              <th>Plats / Arrangör</th>
+              <th>Publik</th>
+              <th>Åtgärder</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${entries.map(([cid, c]) => `
+              <tr>
+                <td><strong>${escapeHtml(c.name)}</strong></td>
+                <td>${escapeHtml(c.startDate || "")} ${escapeHtml(c.startTime || "")} – ${escapeHtml(c.endDate || "")} ${escapeHtml(c.endTime || "")}</td>
+                <td>${escapeHtml(c.venue || "–")} / ${escapeHtml(c.organizer || "–")}</td>
+                <td>${c.published !== false ? '<span class="ok">Ja</span>' : '<span class="empty">Nej</span>'}</td>
+                <td style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button class="small secondary edit-comp-btn" data-id="${escapeHtml(cid)}" type="button">Redigera</button>
+                  <button class="small danger del-comp-btn" data-id="${escapeHtml(cid)}" type="button">Ta bort</button>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+
+      wrap.querySelectorAll(".edit-comp-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cid = btn.dataset.id;
+          const c = competitionsCache[cid];
+          if (!c) return;
+          document.getElementById("comp-id").value = cid;
+          document.getElementById("comp-name").value = c.name || "";
+          document.getElementById("comp-organizer").value = c.organizer || "";
+          document.getElementById("comp-venue").value = c.venue || "";
+          document.getElementById("comp-published").value = c.published !== false ? "true" : "false";
+          document.getElementById("comp-start-date").value = c.startDate || "";
+          document.getElementById("comp-start-time").value = c.startTime || "";
+          document.getElementById("comp-end-date").value = c.endDate || "";
+          document.getElementById("comp-end-time").value = c.endTime || "";
+        });
+      });
+
+      wrap.querySelectorAll(".del-comp-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const cid = btn.dataset.id;
+          if (!confirm("Ta bort denna tävling och dess pooler?")) return;
+          await remove(ref(db, `competitions/${cid}`));
+          await remove(ref(db, `pools/${cid}`));
+          await remove(ref(db, `public/pools/${cid}`));
+          await syncPublicCompetitions();
+          await loadData();
+        });
+      });
+    }
+
+    function renderRolesTable() {
+      const wrap = document.getElementById("roles-table");
+      const entries = Object.entries(invitesCache);
+      if (!entries.length) {
+        wrap.innerHTML = `<div class="empty">Inga användare tillagda i listan ännu.</div>`;
+        return;
+      }
+      wrap.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>E-post</th>
+              <th>Roll</th>
+              <th>Tävlingar</th>
+              <th>Åtgärd</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${entries.map(([k, r]) => {
+              const compNames = Object.keys(r.competitions || {})
+                .filter((cid) => r.competitions[cid])
+                .map((cid) => competitionsCache[cid]?.name || cid)
+                .join(", ");
+              return `
+                <tr>
+                  <td>${escapeHtml(r.email || k)}</td>
+                  <td><strong>${escapeHtml(r.role || "–")}</strong></td>
+                  <td>${r.role === "admin" ? "Alla tävlingar" : escapeHtml(compNames || "Inga")}</td>
+                  <td>
+                    <button class="small danger del-role-btn" data-key="${escapeHtml(k)}" data-email="${escapeHtml(r.email || "")}" type="button">Ta bort</button>
+                  </td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      `;
+
+      wrap.querySelectorAll(".del-role-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const k = btn.dataset.key;
+          const em = (btn.dataset.email || "").toLowerCase();
+          if (!confirm("Ta bort användarens behörighet?")) return;
+          await remove(ref(db, `invites/${k}`));
+          for (const [uid, r] of Object.entries(activeRolesCache)) {
+            if ((r.email || "").toLowerCase() === em) {
+              await remove(ref(db, `roles/${uid}`));
+            }
+          }
+          await loadData();
+        });
+      });
+    }
+
+    async function loadData() {
+      const [cSnap, iSnap, rSnap] = await Promise.all([
+        get(ref(db, "competitions")),
+        get(ref(db, "invites")),
+        get(ref(db, "roles"))
+      ]);
+      competitionsCache = cSnap.val() || {};
+      invitesCache = iSnap.val() || {};
+      activeRolesCache = rSnap.val() || {};
+      renderCompetitionsTable();
+      renderRoleCheckboxes();
+      renderRolesTable();
+    }
+
+    document.getElementById("save-comp-btn").addEventListener("click", async () => {
+      const msg = document.getElementById("comp-msg");
+      msg.textContent = "";
+      const name = document.getElementById("comp-name").value.trim();
+      if (!name) {
+        msg.textContent = "Ange tävlingsnamn.";
+        msg.className = "err";
+        return;
+      }
+      const existingId = document.getElementById("comp-id").value.trim();
+      const compId = existingId || slugId("comp");
+
+      const payload = {
+        name,
+        organizer: document.getElementById("comp-organizer").value.trim(),
+        venue: document.getElementById("comp-venue").value.trim(),
+        published: document.getElementById("comp-published").value === "true",
+        startDate: document.getElementById("comp-start-date").value,
+        startTime: document.getElementById("comp-start-time").value,
+        endDate: document.getElementById("comp-end-date").value,
+        endTime: document.getElementById("comp-end-time").value
+      };
+
+      await update(ref(db, `competitions/${compId}`), payload);
+      await syncPublicCompetitions();
+      msg.textContent = "✓ Tävling sparad.";
+      msg.className = "ok";
+      document.getElementById("comp-id").value = "";
+      await loadData();
+    });
+
+    document.getElementById("clear-comp-btn").addEventListener("click", () => {
+      document.getElementById("comp-id").value = "";
+      ["comp-name", "comp-organizer", "comp-venue", "comp-start-date", "comp-start-time", "comp-end-date", "comp-end-time"].forEach((id) => {
+        document.getElementById(id).value = "";
+      });
+      document.getElementById("comp-published").value = "true";
+    });
+
+    document.getElementById("save-role-btn").addEventListener("click", async () => {
+      const msg = document.getElementById("role-msg");
+      msg.textContent = "";
+      const email = document.getElementById("role-email").value.trim().toLowerCase();
+      const role = document.getElementById("role-type").value;
+      if (!email || !email.includes("@")) {
+        msg.textContent = "Ange en giltig e-postadress.";
+        msg.className = "err";
+        return;
+      }
+
+      const selectedComps = {};
+      document.querySelectorAll(".role-comp-cb:checked").forEach((cb) => {
+        selectedComps[cb.value] = true;
+      });
+
+      const finalComps = role === "admin" ? {} : selectedComps;
+      const key = emailToKey(email);
+
+      await set(ref(db, `invites/${key}`), {
+        email,
+        role,
+        competitions: finalComps
+      });
+
+      for (const [uid, r] of Object.entries(activeRolesCache)) {
+        if ((r.email || "").toLowerCase() === email) {
+          await set(ref(db, `roles/${uid}`), {
+            email,
+            role,
+            competitions: finalComps
+          });
+        }
+      }
+
+      msg.textContent = "✓ Behörighet sparad.";
+      msg.className = "ok";
+      document.getElementById("role-email").value = "";
+      await loadData();
+    });
+
+    watchAuth(async (user, access) => {
+      if (!user) {
+        window.location.href = "index.html";
+        return;
+      }
+      userInfo.textContent = `${user.email} (${access.role || "ingen roll"})`;
+      if (access.role !== "admin") {
+        guardMsg.style.display = "block";
+        guardMsg.innerHTML = `<p class="err">Endast Admin har åtkomst till denna sida.</p>`;
+        adminContent.style.display = "none";
+        return;
+      }
+      guardMsg.style.display = "none";
+      adminContent.style.display = "block";
+      await loadData();
+    });
+  </script>
+</body>
+</html>

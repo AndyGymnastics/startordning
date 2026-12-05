@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Admin Pool – Startordning</title>
+  <link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+  <div class="container-narrow">
+    <header>
+      <div>
+        <h1>Admin Pool & Livekontroll</h1>
+        <div id="user-info" class="subtitle">Ansluter...</div>
+      </div>
+      <nav>
+        <a class="nav-link" href="index.html">Start</a>
+        <a id="nav-comp" class="nav-link" href="competitions.html">Admin tävling</a>
+        <a class="nav-link active" href="pools.html">Admin pool</a>
+        <a class="nav-link" href="teams.html">Admin lag i pool</a>
+        <a class="nav-link" href="../index.html">Publik vy</a>
+        <button id="logout-btn" class="secondary small" type="button">Logga ut</button>
+      </nav>
+    </header>
+
+    <div id="guard-msg" class="panel" style="display:none;"></div>
+
+    <div id="pool-workspace" style="display:none;">
+      <section class="panel">
+        <h2>Välj tävling & pool</h2>
+        <div class="grid-2">
+          <div>
+            <label for="comp-select">Tävling</label>
+            <select id="comp-select"></select>
+          </div>
+          <div>
+            <label for="pool-select">Pool</label>
+            <select id="pool-select"></select>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Skapa ny pool</h2>
+        <div class="grid-2">
+          <div>
+            <label for="new-pool-name">Poolnamn</label>
+            <input id="new-pool-name" type="text" placeholder="T.ex. Pool 1 – Ungdom">
+          </div>
+          <div>
+            <label for="new-pool-time">Planerad starttid (valfritt)</label>
+            <input id="new-pool-time" type="time">
+          </div>
+        </div>
+        <button id="create-pool-btn" type="button">+ Skapa pool</button>
+        <div id="pool-create-msg" style="margin-top:8px;"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Live-köstyrning</h2>
+        <div id="live-meta" class="comp-meta" style="margin-bottom:12px;"></div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px;">
+          <button id="start-btn" type="button" disabled>▶ Starta pool</button>
+          <button id="next-btn" type="button" disabled>⏭ Nästa</button>
+          <button id="back-btn" class="warning" type="button" disabled>⏮ Backa</button>
+          <button id="finish-btn" class="danger" type="button" disabled>■ Avsluta pool</button>
+          <button id="reset-btn" class="secondary" type="button" disabled>↺ Återställ</button>
+        </div>
+        <ul id="live-queue" class="queue-list"></ul>
+      </section>
+    </div>
+  </div>
+
+  <script type="module">
+    import { ref, get, set, update } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-database.js";
+    import { db, watchAuth, logout, canAccessCompetition } from "../js/auth.js";
+    import { escapeHtml, slugId } from "../js/firebase-config.js";
+    import {
+      ensureEndActivity,
+      findNextActiveIndex,
+      findPrevActiveIndex,
+      buildPoolDisplay
+    } from "../js/queue-logic.js";
+
+    const userInfo = document.getElementById("user-info");
+    const guardMsg = document.getElementById("guard-msg");
+    const poolWorkspace = document.getElementById("pool-workspace");
+    const compSelect = document.getElementById("comp-select");
+    const poolSelect = document.getElementById("pool-select");
+    const liveQueueEl = document.getElementById("live-queue");
+    const liveMetaEl = document.getElementById("live-meta");
+
+    const startBtn = document.getElementById("start-btn");
+    const nextBtn = document.getElementById("next-btn");
+    const backBtn = document.getElementById("back-btn");
+    const finishBtn = document.getElementById("finish-btn");
+    const resetBtn = document.getElementById("reset-btn");
+
+    let currentCompId = null;
+    let currentPoolId = null;
+
+    document.getElementById("logout-btn").addEventListener("click", () => logout());
+
+    async function publishPoolDisplay(compId, poolId, poolObj) {
+      const items = Array.isArray(poolObj.items) ? poolObj.items : [];
+      const displayObj = buildPoolDisplay(poolObj, items);
+      await set(ref(db, `public/pools/${compId}/${poolId}`), displayObj);
+    }
+
+    async function loadPoolsDropdown(selectPoolId = null) {
+      if (!currentCompId) return;
+      const snap = await get(ref(db, `pools/${currentCompId}`));
+      const pools = snap.val() || {};
+      const entries = Object.entries(pools);
+
+      poolSelect.innerHTML = entries.length
+        ? entries.map(([pid, p]) => `<option value="${escapeHtml(pid)}">${escapeHtml(p.name || pid)}</option>`).join("")
+        : `<option value="">– Ingen pool skapad –</option>`;
+
+      if (selectPoolId && pools[selectPoolId]) {
+        poolSelect.value = selectPoolId;
+      }
+      currentPoolId = poolSelect.value || null;
+      await renderLivePool();
+    }
+
+    async function renderLivePool() {
+      [startBtn, nextBtn, backBtn, finishBtn, resetBtn].forEach((b) => (b.disabled = true));
+      liveQueueEl.innerHTML = "";
+
+      if (!currentCompId || !currentPoolId) {
+        liveMetaEl.textContent = "Välj eller skapa en pool.";
+        return;
+      }
+
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      const pool = snap.val();
+      if (!pool) return;
+
+      const items = Array.isArray(pool.items) ? pool.items : [];
+      const status = pool.status || "idle";
+      const idx = typeof pool.currentIndex === "number" ? pool.currentIndex : 0;
+
+      liveMetaEl.innerHTML = `Status: <strong>${escapeHtml(status)}</strong> · Position: ${Math.min(idx + 1, items.length)} / ${items.length}`;
+
+      if (status === "idle") {
+        startBtn.disabled = items.length === 0;
+      } else if (status === "active") {
+        finishBtn.disabled = false;
+        nextBtn.disabled = findNextActiveIndex(items, idx + 1) === -1;
+        backBtn.disabled = findPrevActiveIndex(items, idx) === -1;
+      } else if (status === "finished") {
+        resetBtn.disabled = false;
+      }
+
+      liveQueueEl.innerHTML = items.map((it, i) => {
+        const classes = [];
+        if (status === "active" && i === idx) classes.push("is-current");
+        if (status === "active" && i < idx) classes.push("is-done");
+        if (it.scratched) classes.push("is-scratched");
+        if (it.type === "activity") classes.push("is-activity");
+
+        const actBadge = it.type === "activity" ? `<span class="badge activity">Aktivitet</span>` : "";
+        const scratchBadge = it.scratched ? `<span class="badge scratched">Struken</span>` : "";
+        const scratchBtnLabel = it.scratched ? "Återaktivera" : "Stryk";
+
+        return `
+          <li class="${classes.join(" ")}">
+            <span class="item-main">
+              ${it.startOrder != null ? `<strong>#${it.startOrder}</strong> ` : ""}
+              ${escapeHtml(it.name)}
+              ${it.branch ? `<span style="color:var(--accent);">(${escapeHtml(it.branch)})</span>` : ""}
+            </span>
+            <span style="display:flex; gap:8px; align-items:center;">
+              ${actBadge}
+              ${scratchBadge}
+              <button class="small secondary scratch-toggle-btn" data-index="${i}" type="button">${scratchBtnLabel}</button>
+            </span>
+          </li>
+        `;
+      }).join("");
+
+      liveQueueEl.querySelectorAll(".scratch-toggle-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const i = Number(btn.dataset.index);
+          const freshSnap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+          const freshPool = freshSnap.val();
+          if (!freshPool) return;
+          const freshItems = Array.isArray(freshPool.items) ? [...freshPool.items] : [];
+          if (!freshItems[i]) return;
+
+          freshItems[i] = { ...freshItems[i], scratched: !freshItems[i].scratched };
+          let nextIdx = freshPool.currentIndex || 0;
+
+          if (freshPool.status === "active" && i === nextIdx && freshItems[i].scratched) {
+            const found = findNextActiveIndex(freshItems, nextIdx + 1);
+            if (found !== -1) nextIdx = found;
+          }
+
+          const updatedPool = { ...freshPool, items: freshItems, currentIndex: nextIdx };
+          await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), {
+            items: freshItems,
+            currentIndex: nextIdx
+          });
+          await publishPoolDisplay(currentCompId, currentPoolId, updatedPool);
+          await renderLivePool();
+        });
+      });
+    }
+
+    document.getElementById("create-pool-btn").addEventListener("click", async () => {
+      const msg = document.getElementById("pool-create-msg");
+      msg.textContent = "";
+      const name = document.getElementById("new-pool-name").value.trim();
+      const startTime = document.getElementById("new-pool-time").value;
+      if (!currentCompId || !name) {
+        msg.textContent = "Välj tävling och ange poolnamn.";
+        msg.className = "err";
+        return;
+      }
+
+      const poolId = slugId("pool");
+      const poolData = {
+        name,
+        startTime,
+        status: "idle",
+        currentIndex: 0,
+        items: ensureEndActivity([])
+      };
+
+      await set(ref(db, `pools/${currentCompId}/${poolId}`), poolData);
+      await publishPoolDisplay(currentCompId, poolId, poolData);
+      document.getElementById("new-pool-name").value = "";
+      document.getElementById("new-pool-time").value = "";
+      msg.textContent = "✓ Pool skapad.";
+      msg.className = "ok";
+      await loadPoolsDropdown(poolId);
+    });
+
+    startBtn.addEventListener("click", async () => {
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      const pool = snap.val();
+      if (!pool) return;
+      const items = ensureEndActivity(pool.items || []);
+      const firstIdx = findNextActiveIndex(items, 0);
+      if (firstIdx === -1) return;
+
+      const updated = { ...pool, items, status: "active", currentIndex: firstIdx };
+      await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), {
+        items,
+        status: "active",
+        currentIndex: firstIdx
+      });
+      await publishPoolDisplay(currentCompId, currentPoolId, updated);
+      await renderLivePool();
+    });
+
+    nextBtn.addEventListener("click", async () => {
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      const pool = snap.val();
+      if (!pool || pool.status !== "active") return;
+      const items = pool.items || [];
+      const nextIdx = findNextActiveIndex(items, (pool.currentIndex || 0) + 1);
+      if (nextIdx === -1) return;
+
+      const updated = { ...pool, currentIndex: nextIdx };
+      await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { currentIndex: nextIdx });
+      await publishPoolDisplay(currentCompId, currentPoolId, updated);
+      await renderLivePool();
+    });
+
+    backBtn.addEventListener("click", async () => {
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      const pool = snap.val();
+      if (!pool || pool.status !== "active") return;
+      const items = pool.items || [];
+      const prevIdx = findPrevActiveIndex(items, pool.currentIndex || 0);
+      if (prevIdx === -1) return;
+
+      const updated = { ...pool, currentIndex: prevIdx };
+      await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { currentIndex: prevIdx });
+      await publishPoolDisplay(currentCompId, currentPoolId, updated);
+      await renderLivePool();
+    });
+
+    finishBtn.addEventListener("click", async () => {
+      if (!confirm("Markera poolen som avslutad?")) return;
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      const pool = snap.val();
+      if (!pool) return;
+      const updated = { ...pool, status: "finished" };
+      await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { status: "finished" });
+      await publishPoolDisplay(currentCompId, currentPoolId, updated);
+      await renderLivePool();
+    });
+
+    resetBtn.addEventListener("click", async () => {
+      if (!confirm("Återställ poolen till 'Ej startad'?")) return;
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      const pool = snap.val();
+      if (!pool) return;
+      const updated = { ...pool, status: "idle", currentIndex: 0 };
+      await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { status: "idle", currentIndex: 0 });
+      await publishPoolDisplay(currentCompId, currentPoolId, updated);
+      await renderLivePool();
+    });
+
+    compSelect.addEventListener("change", async () => {
+      currentCompId = compSelect.value || null;
+      await loadPoolsDropdown();
+    });
+
+    poolSelect.addEventListener("change", async () => {
+      currentPoolId = poolSelect.value || null;
+      await renderLivePool();
+    });
+
+    watchAuth(async (user, access) => {
+      if (!user) {
+        window.location.href = "index.html";
+        return;
+      }
+      userInfo.textContent = `${user.email} (${access.role || "ingen roll"})`;
+      document.getElementById("nav-comp").style.display = access.role === "admin" ? "inline-flex" : "none";
+
+      const snap = await get(ref(db, "competitions"));
+      const allComps = snap.val() || {};
+      const allowed = Object.entries(allComps).filter(([cid]) => canAccessCompetition(access, cid));
+
+      if (!allowed.length) {
+        guardMsg.style.display = "block";
+        guardMsg.innerHTML = `<p class="err">Du har inga tilldelade tävlingar att administrera.</p>`;
+        poolWorkspace.style.display = "none";
+        return;
+      }
+
+      guardMsg.style.display = "none";
+      poolWorkspace.style.display = "block";
+
+      const urlComp = new URLSearchParams(window.location.search).get("comp");
+      compSelect.innerHTML = allowed.map(([cid, c]) => `<option value="${escapeHtml(cid)}">${escapeHtml(c.name || cid)}</option>`).join("");
+      if (urlComp && allowed.some(([cid]) => cid === urlComp)) {
+        compSelect.value = urlComp;
+      }
+      currentCompId = compSelect.value;
+      await loadPoolsDropdown();
+    });
+  </script>
+</body>
+</html>

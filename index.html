@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Startordning – Truppgymnastik</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Startordning</h1>
+        <div class="subtitle">Liveöversikt – Truppgymnastik</div>
+      </div>
+      <nav>
+        <a class="nav-link" href="index.html">Alla tävlingar</a>
+        <a class="nav-link" href="admin/index.html">Admin / Arrangör</a>
+        <button id="refresh-btn" class="secondary small" type="button">↻ Uppdatera</button>
+      </nav>
+    </header>
+
+    <div style="margin-bottom: 16px;">
+      <span id="poll-status" class="poll-indicator">Hämtar senaste status...</span>
+    </div>
+
+    <main id="app">
+      <div class="panel empty">Laddar tävlingar...</div>
+    </main>
+
+    <footer class="footer-logo">
+      <img src="IMG_0104.jpeg" alt="Gymnastiklogga">
+    </footer>
+  </div>
+
+  <script type="module">
+    import { firebaseConfig, escapeHtml } from "./js/firebase-config.js";
+
+    const REST_BASE = firebaseConfig.databaseURL.replace(/\/$/, "");
+    const appEl = document.getElementById("app");
+    const pollStatusEl = document.getElementById("poll-status");
+    const refreshBtn = document.getElementById("refresh-btn");
+
+    const params = new URLSearchParams(window.location.search);
+    const selectedCompId = params.get("comp");
+    const selectedPoolFilter = params.get("pool") || "all";
+
+    let cachedPublic = null;
+
+    function teamCardHtml(label, item, extraClass = "") {
+      if (!item) {
+        return `
+          <div class="section ${extraClass}">
+            <h3>${escapeHtml(label)}</h3>
+            <div class="team empty">–</div>
+          </div>
+        `;
+      }
+      const startPrefix = item.startOrder != null ? `#${item.startOrder} · ` : "";
+      return `
+        <div class="section ${extraClass}">
+          <h3>${escapeHtml(label)}</h3>
+          <div class="team">${startPrefix}${escapeHtml(item.name)}</div>
+          ${item.branch ? `<div class="branch">${escapeHtml(item.branch)}</div>` : ""}
+        </div>
+      `;
+    }
+
+    function renderPoolCard(poolId, pool) {
+      const status = pool?.status || "idle";
+      const poolName = escapeHtml(pool?.poolName || poolId);
+
+      if (status === "idle") {
+        const startText = pool?.startTime ? `Planerad start: ${escapeHtml(pool.startTime)}` : "Starttid ej angiven";
+        return `
+          <div class="pool-card status-idle">
+            <div class="pool-header">
+              <h2>${poolName}</h2>
+              <span class="badge">Ej startad</span>
+            </div>
+            <div class="comp-meta">${startText}</div>
+          </div>
+        `;
+      }
+
+      if (status === "finished") {
+        return `
+          <div class="pool-card status-finished">
+            <div class="pool-header">
+              <h2>${poolName}</h2>
+              <span class="badge finished">Avslutad</span>
+            </div>
+            <div class="empty">Poolen är avslutad.</div>
+          </div>
+        `;
+      }
+
+      const upcomingHtml = (pool.upcoming || []).map((item) => {
+        const isAct = item.type === "activity";
+        const tag = isAct ? `<span class="badge activity">Aktivitet</span>` : "";
+        const branch = item.branch ? `<span class="branch">${escapeHtml(item.branch)}</span>` : "";
+        const prefix = item.startOrder != null ? `<strong>#${item.startOrder}</strong> ` : "";
+        return `
+          <li class="${isAct ? "is-activity" : ""}">
+            <span class="item-main">${prefix}${escapeHtml(item.name)}</span>
+            <span style="display:flex; gap:8px; align-items:center;">
+              ${branch}
+              ${tag}
+            </span>
+          </li>
+        `;
+      }).join("");
+
+      const stageHtml = pool.marchActive
+        ? `
+          <div class="march-banner">
+            <div class="badge activity" style="margin-bottom:8px;">Allmän aktivitet</div>
+            <div class="title">${escapeHtml(pool.marchTitle || "Defilering")}</div>
+            <div class="comp-meta">Samtliga lag står i kön nedan.</div>
+          </div>
+        `
+        : `
+          ${teamCardHtml("På golvet", pool.floor, "floor")}
+          <div class="section">
+            <h3>Redo i hallen</h3>
+            <div class="hall-container">
+              <div class="hall-item">
+                ${pool.hall1
+                  ? `<div class="team">${pool.hall1.startOrder != null ? `#${pool.hall1.startOrder} · ` : ""}${escapeHtml(pool.hall1.name)}</div>
+                     ${pool.hall1.branch ? `<div class="branch">${escapeHtml(pool.hall1.branch)}</div>` : ""}`
+                  : `<div class="team empty">–</div>`}
+              </div>
+              <div class="hall-item">
+                ${pool.hall2
+                  ? `<div class="team">${pool.hall2.startOrder != null ? `#${pool.hall2.startOrder} · ` : ""}${escapeHtml(pool.hall2.name)}</div>
+                     ${pool.hall2.branch ? `<div class="branch">${escapeHtml(pool.hall2.branch)}</div>` : ""}`
+                  : `<div class="team empty">–</div>`}
+              </div>
+            </div>
+          </div>
+          ${teamCardHtml("Gör dig redo", pool.prepare)}
+        `;
+
+      return `
+        <div class="pool-card">
+          <div class="pool-header">
+            <h2>${poolName}</h2>
+            <span class="badge active">Pågår</span>
+          </div>
+          ${stageHtml}
+          <div class="section">
+            <h3>Kön</h3>
+            ${upcomingHtml
+              ? `<ul class="queue-list">${upcomingHtml}</ul>`
+              : `<div class="empty">Inga fler i kön.</div>`}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderHome(publicData) {
+      const comps = Object.entries(publicData?.competitions || {});
+      if (comps.length === 0) {
+        appEl.innerHTML = `<div class="panel empty">Inga aktiva tävlingar publicerade just nu.</div>`;
+        return;
+      }
+
+      const tiles = comps.map(([compId, c]) => {
+        const startStr = [c.startDate, c.startTime].filter(Boolean).join(" ");
+        const endStr = [c.endDate, c.endTime].filter(Boolean).join(" ");
+        const timeRange = startStr || endStr ? `${startStr}${endStr ? ` – ${endStr}` : ""}` : "";
+        return `
+          <a class="comp-tile" href="?comp=${encodeURIComponent(compId)}">
+            <h3>${escapeHtml(c.name || compId)}</h3>
+            ${timeRange ? `<div class="comp-meta">🕒 ${escapeHtml(timeRange)}</div>` : ""}
+            ${c.venue ? `<div class="comp-meta">📍 ${escapeHtml(c.venue)}</div>` : ""}
+            ${c.organizer ? `<div class="comp-meta">🏅 Arrangör: ${escapeHtml(c.organizer)}</div>` : ""}
+            <div class="comp-meta" style="color:var(--accent); font-weight:600; margin-top:10px;">Visa pooler →</div>
+          </a>
+        `;
+      }).join("");
+
+      appEl.innerHTML = `
+        <h2 style="margin-bottom:14px; font-size:1.25rem; color:var(--accent);">Aktuella tävlingar</h2>
+        <div class="comp-grid">${tiles}</div>
+      `;
+    }
+
+    function renderCompetition(publicData, compId) {
+      const comp = publicData?.competitions?.[compId];
+      if (!comp) {
+        appEl.innerHTML = `
+          <div class="panel">
+            <p class="err">Tävlingen hittades inte eller är inte aktiv.</p>
+            <a class="btn small" href="index.html" style="margin-top:10px;">← Tillbaka till alla tävlingar</a>
+          </div>
+        `;
+        return;
+      }
+
+      const poolsObj = publicData?.pools?.[compId] || {};
+      const poolEntries = Object.entries(poolsObj);
+
+      const filterLinks = [
+        `<a class="nav-link ${selectedPoolFilter === "all" ? "active" : ""}" href="?comp=${encodeURIComponent(compId)}&pool=all">Alla pooler</a>`,
+        ...poolEntries.map(([pid, p]) =>
+          `<a class="nav-link ${selectedPoolFilter === pid ? "active" : ""}" href="?comp=${encodeURIComponent(compId)}&pool=${encodeURIComponent(pid)}">${escapeHtml(p.poolName || pid)}</a>`
+        )
+      ].join("");
+
+      const filteredPools = poolEntries.filter(([pid]) =>
+        selectedPoolFilter === "all" ? true : pid === selectedPoolFilter
+      );
+
+      const startStr = [comp.startDate, comp.startTime].filter(Boolean).join(" ");
+      const endStr = [comp.endDate, comp.endTime].filter(Boolean).join(" ");
+      const timeRange = startStr || endStr ? `${startStr}${endStr ? ` – ${endStr}` : ""}` : "";
+
+      appEl.innerHTML = `
+        <div class="panel">
+          <h2 style="margin-bottom:6px; font-size:1.5rem; text-transform:none; letter-spacing:0;">${escapeHtml(comp.name || compId)}</h2>
+          <div style="display:flex; flex-wrap:wrap; gap:18px; color:var(--text-muted); font-size:0.92rem;">
+            ${timeRange ? `<span>🕒 ${escapeHtml(timeRange)}</span>` : ""}
+            ${comp.venue ? `<span>📍 ${escapeHtml(comp.venue)}</span>` : ""}
+            ${comp.organizer ? `<span>🏅 Arrangör: ${escapeHtml(comp.organizer)}</span>` : ""}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:16px;">
+            ${filterLinks}
+          </div>
+        </div>
+        ${filteredPools.length
+          ? filteredPools.map(([pid, p]) => renderPoolCard(pid, p)).join("")
+          : `<div class="panel empty">Inga pooler upplagda i denna tävling ännu.</div>`}
+      `;
+    }
+
+    function renderAll() {
+      if (!cachedPublic) return;
+      if (selectedCompId) {
+        renderCompetition(cachedPublic, selectedCompId);
+      } else {
+        renderHome(cachedPublic);
+      }
+    }
+
+    async function pollPublicData() {
+      try {
+        const res = await fetch(`${REST_BASE}/public.json`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        cachedPublic = await res.json();
+        const now = new Date().toLocaleTimeString("sv-SE");
+        pollStatusEl.innerHTML = `● Uppdaterad via REST (${now}) · Synkar var 15:e sekund`;
+        pollStatusEl.className = "poll-indicator ok";
+        renderAll();
+      } catch (err) {
+        const now = new Date().toLocaleTimeString("sv-SE");
+        pollStatusEl.innerHTML = `⚠ Kunde inte nå servern (${now}) – försöker igen var 15:e sekund`;
+        pollStatusEl.className = "poll-indicator err";
+      }
+    }
+
+    refreshBtn.addEventListener("click", pollPublicData);
+
+    pollPublicData();
+    setInterval(pollPublicData, 15000);
+  </script>
+</body>
+</html>

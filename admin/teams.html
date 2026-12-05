@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Admin Lag i pool – Startordning</title>
+  <link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+  <div class="container-narrow">
+    <header>
+      <div>
+        <h1>Admin Lag & Aktiviteter i Pool</h1>
+        <div id="user-info" class="subtitle">Ansluter...</div>
+      </div>
+      <nav>
+        <a class="nav-link" href="index.html">Start</a>
+        <a id="nav-comp" class="nav-link" href="competitions.html">Admin tävling</a>
+        <a class="nav-link" href="pools.html">Admin pool</a>
+        <a class="nav-link active" href="teams.html">Admin lag i pool</a>
+        <a class="nav-link" href="../index.html">Publik vy</a>
+        <button id="logout-btn" class="secondary small" type="button">Logga ut</button>
+      </nav>
+    </header>
+
+    <div id="guard-msg" class="panel" style="display:none;"></div>
+
+    <div id="teams-workspace" style="display:none;">
+      <section class="panel">
+        <h2>Välj tävling & pool</h2>
+        <div class="grid-2">
+          <div>
+            <label for="comp-select">Tävling</label>
+            <select id="comp-select"></select>
+          </div>
+          <div>
+            <label for="pool-select">Pool</label>
+            <select id="pool-select"></select>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Lägg till allmän aktivitet</h2>
+        <div class="grid-3">
+          <div>
+            <label for="act-name">Aktivitetstext</label>
+            <input id="act-name" type="text" placeholder="T.ex. Defilering eller Prisutdelning">
+          </div>
+          <div>
+            <label for="act-type">Typ</label>
+            <select id="act-type">
+              <option value="defilering">Defilering (alla i kön, tom scen/hall)</option>
+              <option value="allman_aktivitet">Allmän aktivitet</option>
+              <option value="poolslut_prisutdelning">Poolslut / Prisutdelning</option>
+            </select>
+          </div>
+          <div>
+            <label for="act-pos">Placering i listan</label>
+            <select id="act-pos">
+              <option value="top">Först i listan</option>
+              <option value="end" selected>Sist i listan</option>
+            </select>
+          </div>
+        </div>
+        <button id="add-act-btn" type="button">+ Lägg till aktivitet</button>
+        <div id="act-msg" style="margin-top:8px;"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Importera laglista (Excel / CSV eller klistra in tabell)</h2>
+        <div class="grid-2">
+          <div>
+            <label for="excel-file">Välj Excel- (.xlsx/.xls) eller CSV-fil</label>
+            <input id="excel-file" type="file" accept=".xlsx,.xls,.csv">
+          </div>
+          <div>
+            <label for="import-mode">Format</label>
+            <select id="import-mode">
+              <option value="auto" selected>Automatisk avkänning</option>
+              <option value="matrix">Matris (kolumner: Fristående, Tumbling, Trampett)</option>
+              <option value="row">Radformat (en rad per start/lag/gren)</option>
+            </select>
+          </div>
+        </div>
+
+        <label for="paste-area">Eller klistra in tabell direkt från Excel/Google Sheets</label>
+        <textarea id="paste-area" rows="6" placeholder="Startnummer	Fristående	Tumbling	Trampett&#10;1	Sollentunagymnasterna MAT		&#10;2		Vendelsö GF UT3	"></textarea>
+
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button id="parse-btn" class="secondary" type="button">Förhandsgranska import</button>
+          <button id="apply-replace-btn" class="danger" type="button" disabled>Ersätt poolens lag med import</button>
+          <button id="apply-append-btn" type="button" disabled>Lägg till sist i poolen</button>
+        </div>
+
+        <div id="import-msg" style="margin-top:10px;"></div>
+        <div id="import-preview"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Aktuell lista i poolen (strykningar & ordning)</h2>
+        <div id="pool-items-table"></div>
+      </section>
+    </div>
+  </div>
+
+  <script type="module">
+    import { ref, get, set, update } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-database.js";
+    import { db, watchAuth, logout, canAccessCompetition } from "../js/auth.js";
+    import { escapeHtml } from "../js/firebase-config.js";
+    import {
+      ACTIVITY_TYPES,
+      createActivityItem,
+      ensureEndActivity,
+      buildPoolDisplay
+    } from "../js/queue-logic.js";
+    import { parseExcelFile, parsePastedText } from "../js/excel-import.js";
+
+    const userInfo = document.getElementById("user-info");
+    const guardMsg = document.getElementById("guard-msg");
+    const teamsWorkspace = document.getElementById("teams-workspace");
+    const compSelect = document.getElementById("comp-select");
+    const poolSelect = document.getElementById("pool-select");
+    const itemsTableWrap = document.getElementById("pool-items-table");
+    const previewWrap = document.getElementById("import-preview");
+    const importMsg = document.getElementById("import-msg");
+    const applyReplaceBtn = document.getElementById("apply-replace-btn");
+    const applyAppendBtn = document.getElementById("apply-append-btn");
+
+    let currentCompId = null;
+    let currentPoolId = null;
+    let currentPool = null;
+    let parsedTeams = [];
+
+    document.getElementById("logout-btn").addEventListener("click", () => logout());
+
+    async function saveAndPublish(items) {
+      if (!currentCompId || !currentPoolId || !currentPool) return;
+      const normalized = ensureEndActivity(items);
+      const updatedPool = { ...currentPool, items: normalized };
+      await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { items: normalized });
+      await set(ref(db, `public/pools/${currentCompId}/${currentPoolId}`), buildPoolDisplay(updatedPool, normalized));
+      currentPool = updatedPool;
+      renderItemsTable();
+    }
+
+    function renderItemsTable() {
+      const items = Array.isArray(currentPool?.items) ? currentPool.items : [];
+      if (!items.length) {
+        itemsTableWrap.innerHTML = `<div class="empty">Inga poster i poolen ännu.</div>`;
+        return;
+      }
+
+      itemsTableWrap.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Typ</th>
+              <th>Namn</th>
+              <th>Gren</th>
+              <th>Status</th>
+              <th>Åtgärder</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map((it, idx) => `
+              <tr style="${it.scratched ? "opacity:0.55;" : ""}">
+                <td>${it.startOrder != null ? escapeHtml(it.startOrder) : idx + 1}</td>
+                <td>${it.type === "activity" ? '<span class="badge activity">Aktivitet</span>' : "Lag"}</td>
+                <td style="${it.scratched ? "text-decoration:line-through;" : ""}"><strong>${escapeHtml(it.name)}</strong></td>
+                <td>${escapeHtml(it.branch || "–")}</td>
+                <td>${it.scratched ? '<span class="badge scratched">Struken</span>' : '<span class="ok">Aktiv</span>'}</td>
+                <td style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button class="small secondary move-up-btn" data-idx="${idx}" type="button" ${idx === 0 ? "disabled" : ""}>↑</button>
+                  <button class="small secondary move-down-btn" data-idx="${idx}" type="button" ${idx === items.length - 1 ? "disabled" : ""}>↓</button>
+                  <button class="small warning scratch-btn" data-idx="${idx}" type="button">${it.scratched ? "Återaktivera" : "Stryk"}</button>
+                  <button class="small danger del-item-btn" data-idx="${idx}" type="button">Ta bort</button>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+
+      itemsTableWrap.querySelectorAll(".move-up-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const idx = Number(btn.dataset.idx);
+          const list = [...currentPool.items];
+          [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
+          await saveAndPublish(list);
+        });
+      });
+
+      itemsTableWrap.querySelectorAll(".move-down-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const idx = Number(btn.dataset.idx);
+          const list = [...currentPool.items];
+          [list[idx], list[idx + 1]] = [list[idx + 1], list[idx]];
+          await saveAndPublish(list);
+        });
+      });
+
+      itemsTableWrap.querySelectorAll(".scratch-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const idx = Number(btn.dataset.idx);
+          const list = [...currentPool.items];
+          list[idx] = { ...list[idx], scratched: !list[idx].scratched };
+          await saveAndPublish(list);
+        });
+      });
+
+      itemsTableWrap.querySelectorAll(".del-item-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const idx = Number(btn.dataset.idx);
+          const list = currentPool.items.filter((_, i) => i !== idx);
+          await saveAndPublish(list);
+        });
+      });
+    }
+
+    async function loadPools() {
+      if (!currentCompId) return;
+      const snap = await get(ref(db, `pools/${currentCompId}`));
+      const pools = snap.val() || {};
+      const entries = Object.entries(pools);
+      poolSelect.innerHTML = entries.length
+        ? entries.map(([pid, p]) => `<option value="${escapeHtml(pid)}">${escapeHtml(p.name || pid)}</option>`).join("")
+        : `<option value="">– Ingen pool –</option>`;
+      currentPoolId = poolSelect.value || null;
+      await loadCurrentPool();
+    }
+
+    async function loadCurrentPool() {
+      if (!currentCompId || !currentPoolId) {
+        currentPool = null;
+        renderItemsTable();
+        return;
+      }
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      currentPool = snap.val();
+      renderItemsTable();
+    }
+
+    document.getElementById("add-act-btn").addEventListener("click", async () => {
+      const actMsg = document.getElementById("act-msg");
+      actMsg.textContent = "";
+      if (!currentPool) return;
+      const actType = document.getElementById("act-type").value;
+      const defaultTitle =
+        actType === ACTIVITY_TYPES.MARCH
+          ? "Defilering"
+          : actType === ACTIVITY_TYPES.END_AWARDS
+          ? "Poolslut / Prisutdelning"
+          : "Allmän aktivitet";
+      const name = document.getElementById("act-name").value.trim() || defaultTitle;
+      const pos = document.getElementById("act-pos").value;
+
+      const item = createActivityItem({
+        name,
+        activityType: actType,
+        clearStage: actType === ACTIVITY_TYPES.MARCH
+      });
+
+      const existing = (currentPool.items || []).filter(
+        (x) => !(actType === ACTIVITY_TYPES.END_AWARDS && x.activityType === ACTIVITY_TYPES.END_AWARDS)
+      );
+
+      const nextList = pos === "top" ? [item, ...existing] : [...existing, item];
+      await saveAndPublish(nextList);
+      document.getElementById("act-name").value = "";
+      actMsg.textContent = "✓ Aktivitet tillagd.";
+      actMsg.className = "ok";
+    });
+
+    document.getElementById("parse-btn").addEventListener("click", async () => {
+      importMsg.textContent = "";
+      importMsg.className = "";
+      previewWrap.innerHTML = "";
+      parsedTeams = [];
+      applyReplaceBtn.disabled = true;
+      applyAppendBtn.disabled = true;
+
+      const mode = document.getElementById("import-mode").value;
+      const fileInput = document.getElementById("excel-file");
+      const pasteText = document.getElementById("paste-area").value.trim();
+
+      try {
+        if (fileInput.files && fileInput.files[0]) {
+          parsedTeams = await parseExcelFile(fileInput.files[0], mode);
+        } else if (pasteText) {
+          parsedTeams = parsePastedText(pasteText, mode);
+        } else {
+          importMsg.textContent = "Välj en fil eller klistra in tabelltext först.";
+          importMsg.className = "err";
+          return;
+        }
+      } catch (err) {
+        importMsg.textContent = `Kunde inte tolka data: ${err.message}`;
+        importMsg.className = "err";
+        return;
+      }
+
+      if (!parsedTeams.length) {
+        importMsg.textContent = "Hittade inga rader att importera.";
+        importMsg.className = "err";
+        return;
+      }
+
+      importMsg.textContent = `✓ Hittade ${parsedTeams.length} starter.`;
+      importMsg.className = "ok";
+      applyReplaceBtn.disabled = false;
+      applyAppendBtn.disabled = false;
+
+      previewWrap.innerHTML = `
+        <table>
+          <thead>
+            <tr><th>Startnr</th><th>Lag</th><th>Gren</th></tr>
+          </thead>
+          <tbody>
+            ${parsedTeams.map((t) => `
+              <tr>
+                <td>${escapeHtml(t.startOrder ?? "–")}</td>
+                <td>${escapeHtml(t.name)}</td>
+                <td>${escapeHtml(t.branch || "–")}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    });
+
+    applyReplaceBtn.addEventListener("click", async () => {
+      if (!parsedTeams.length || !currentPool) return;
+      if (!confirm("Ersätta befintliga lag i poolen med de importerade starterna?")) return;
+      const nonTeams = (currentPool.items || []).filter(
+        (x) => x.type === "activity" && x.activityType !== ACTIVITY_TYPES.END_AWARDS
+      );
+      await saveAndPublish([...nonTeams, ...parsedTeams]);
+      importMsg.textContent = "✓ Poolens laglista uppdaterad.";
+      importMsg.className = "ok";
+    });
+
+    applyAppendBtn.addEventListener("click", async () => {
+      if (!parsedTeams.length || !currentPool) return;
+      const existingWithoutEnd = (currentPool.items || []).filter(
+        (x) => !(x.type === "activity" && x.activityType === ACTIVITY_TYPES.END_AWARDS)
+      );
+      await saveAndPublish([...existingWithoutEnd, ...parsedTeams]);
+      importMsg.textContent = "✓ Lag tillagda sist i kön.";
+      importMsg.className = "ok";
+    });
+
+    compSelect.addEventListener("change", async () => {
+      currentCompId = compSelect.value || null;
+      await loadPools();
+    });
+
+    poolSelect.addEventListener("change", async () => {
+      currentPoolId = poolSelect.value || null;
+      await loadCurrentPool();
+    });
+
+    watchAuth(async (user, access) => {
+      if (!user) {
+        window.location.href = "index.html";
+        return;
+      }
+      userInfo.textContent = `${user.email} (${access.role || "ingen roll"})`;
+      document.getElementById("nav-comp").style.display = access.role === "admin" ? "inline-flex" : "none";
+
+      const snap = await get(ref(db, "competitions"));
+      const allComps = snap.val() || {};
+      const allowed = Object.entries(allComps).filter(([cid]) => canAccessCompetition(access, cid));
+
+      if (!allowed.length) {
+        guardMsg.style.display = "block";
+        guardMsg.innerHTML = `<p class="err">Du har inga tilldelade tävlingar.</p>`;
+        teamsWorkspace.style.display = "none";
+        return;
+      }
+
+      guardMsg.style.display = "none";
+      teamsWorkspace.style.display = "block";
+
+      const urlComp = new URLSearchParams(window.location.search).get("comp");
+      compSelect.innerHTML = allowed.map(([cid, c]) => `<option value="${escapeHtml(cid)}">${escapeHtml(c.name || cid)}</option>`).join("");
+      if (urlComp && allowed.some(([cid]) => cid === urlComp)) {
+        compSelect.value = urlComp;
+      }
+      currentCompId = compSelect.value;
+      await loadPools();
+    });
+  </script>
+</body>
+</html>

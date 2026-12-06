@@ -8,24 +8,19 @@
 </head>
 <body>
   <div class="container">
-    <header>
+    <header id="main-header">
       <div>
-        <h1>Startordning</h1>
+        <h1><a href="index.html" style="color:inherit; text-decoration:none;">Startordning</a></h1>
         <div class="subtitle">Liveöversikt – Truppgymnastik</div>
       </div>
-      <nav>
+      <nav id="main-nav">
         <a class="nav-link" href="index.html">Alla tävlingar</a>
         <a class="nav-link" href="admin/index.html">Admin / Arrangör</a>
-        <button id="refresh-btn" class="secondary small" type="button">↻ Uppdatera</button>
       </nav>
     </header>
 
-    <div style="margin-bottom: 16px;">
-      <span id="poll-status" class="poll-indicator">Hämtar senaste status...</span>
-    </div>
-
     <main id="app">
-      <div class="panel empty">Laddar tävlingar...</div>
+      <div class="panel empty">Hämtar tävlingar...</div>
     </main>
 
     <footer class="footer-logo">
@@ -38,12 +33,16 @@
 
     const REST_BASE = firebaseConfig.databaseURL.replace(/\/$/, "");
     const appEl = document.getElementById("app");
-    const pollStatusEl = document.getElementById("poll-status");
-    const refreshBtn = document.getElementById("refresh-btn");
+    const mainNav = document.getElementById("main-nav");
 
     const params = new URLSearchParams(window.location.search);
     const selectedCompId = params.get("comp");
     const selectedPoolFilter = params.get("pool") || "all";
+    const isSinglePoolView = Boolean(selectedCompId && selectedPoolFilter && selectedPoolFilter !== "all");
+
+    if (isSinglePoolView) {
+      mainNav.style.display = "none";
+    }
 
     let cachedPublic = null;
     let hasLoadedOnce = false;
@@ -165,7 +164,7 @@
         appEl.innerHTML = `
           <div class="panel">
             <h2 style="margin-bottom:8px; text-transform:none; letter-spacing:0;">Inga planerade tävlingar just nu</h2>
-            <p class="empty">Det finns inga aktiva eller schemalagda tävlingar publicerade i nuläget. Sidan uppdateras automatiskt var 15:e sekund.</p>
+            <p class="empty">Det finns inga aktiva eller schemalagda tävlingar publicerade i nuläget.</p>
           </div>
         `;
         return;
@@ -207,16 +206,29 @@
       const poolsObj = publicData?.pools?.[compId] || {};
       const poolEntries = Object.entries(poolsObj);
 
+      if (isSinglePoolView) {
+        const singleEntry = poolEntries.find(([pid]) => pid === selectedPoolFilter);
+        if (!singleEntry) {
+          appEl.innerHTML = `
+            <div class="panel">
+              <p class="err">Poolen hittades inte.</p>
+              <a class="btn small" href="?comp=${encodeURIComponent(compId)}" style="margin-top:10px;">← Visa alla pooler i tävlingen</a>
+            </div>
+          `;
+          return;
+        }
+        const [pid, p] = singleEntry;
+        document.title = `${p.poolName || pid} – Startordning`;
+        appEl.innerHTML = renderPoolCard(pid, p);
+        return;
+      }
+
       const filterLinks = [
         `<a class="nav-link ${selectedPoolFilter === "all" ? "active" : ""}" href="?comp=${encodeURIComponent(compId)}&pool=all">Alla pooler</a>`,
         ...poolEntries.map(([pid, p]) =>
-          `<a class="nav-link ${selectedPoolFilter === pid ? "active" : ""}" href="?comp=${encodeURIComponent(compId)}&pool=${encodeURIComponent(pid)}">${escapeHtml(p.poolName || pid)}</a>`
+          `<a class="nav-link" href="?comp=${encodeURIComponent(compId)}&pool=${encodeURIComponent(pid)}">${escapeHtml(p.poolName || pid)}</a>`
         )
       ].join("");
-
-      const filteredPools = poolEntries.filter(([pid]) =>
-        selectedPoolFilter === "all" ? true : pid === selectedPoolFilter
-      );
 
       const startStr = [comp.startDate, comp.startTime].filter(Boolean).join(" ");
       const endStr = [comp.endDate, comp.endTime].filter(Boolean).join(" ");
@@ -234,8 +246,8 @@
             ${filterLinks}
           </div>
         </div>
-        ${filteredPools.length
-          ? filteredPools.map(([pid, p]) => renderPoolCard(pid, p)).join("")
+        ${poolEntries.length
+          ? poolEntries.map(([pid, p]) => renderPoolCard(pid, p)).join("")
           : `<div class="panel empty">Inga pooler upplagda i denna tävling ännu.</div>`}
       `;
     }
@@ -256,21 +268,13 @@
         const json = await res.json();
         cachedPublic = json && typeof json === "object" ? json : { competitions: {}, pools: {} };
         hasLoadedOnce = true;
-        const now = new Date().toLocaleTimeString("sv-SE");
-        pollStatusEl.innerHTML = `● Uppdaterad via REST (${now}) · Synkar var 15:e sekund`;
-        pollStatusEl.className = "poll-indicator ok";
         renderAll();
       } catch (err) {
-        const now = new Date().toLocaleTimeString("sv-SE");
-        pollStatusEl.innerHTML = `⚠ Kunde inte nå servern (${now}) – försöker igen var 15:e sekund`;
-        pollStatusEl.className = "poll-indicator err";
         if (!hasLoadedOnce) {
           renderHome({ competitions: {}, pools: {} });
         }
       }
     }
-
-    refreshBtn.addEventListener("click", pollPublicData);
 
     pollPublicData();
     setInterval(pollPublicData, 15000);

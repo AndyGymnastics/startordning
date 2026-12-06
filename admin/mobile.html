@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Styr kö – Startordning</title>
+  <link rel="stylesheet" href="../css/style.css">
+  <style>
+    .mobile-wrap {
+      max-width: 520px;
+      margin: 0 auto;
+    }
+    .mobile-card {
+      background: var(--card-bg);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 16px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.22);
+    }
+    .mobile-current {
+      background: var(--floor-bg);
+      color: var(--floor-text);
+      border-radius: 14px;
+      padding: 22px;
+      margin-bottom: 14px;
+    }
+    .mobile-current .kicker {
+      font-size: 0.85rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      opacity: 0.72;
+      margin-bottom: 6px;
+    }
+    .mobile-current .name {
+      font-size: 2rem;
+      font-weight: 800;
+      line-height: 1.15;
+    }
+    .mobile-current .sub {
+      font-size: 1.05rem;
+      font-weight: 600;
+      margin-top: 6px;
+    }
+    .mobile-next {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+    .mobile-next .kicker {
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .mobile-next .name {
+      font-size: 1.45rem;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+    .mobile-next .sub {
+      font-size: 0.98rem;
+      color: var(--accent);
+      font-weight: 600;
+      margin-top: 4px;
+    }
+    .mobile-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .mobile-controls button {
+      padding: 18px 14px;
+      font-size: 1.15rem;
+      border-radius: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="mobile-wrap">
+    <header style="margin-bottom:18px; padding-bottom:12px;">
+      <div>
+        <h1 style="font-size:1.5rem;"><a href="../index.html" style="color:inherit; text-decoration:none;">Startordning</a></h1>
+        <div id="user-info" class="subtitle">Kontrollerar konto...</div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <a class="nav-link small" href="index.html">Admin</a>
+        <button id="logout-btn" class="secondary small" type="button" style="display:none;">Logga ut</button>
+      </div>
+    </header>
+
+    <div id="guard-msg" class="mobile-card" style="display:none;"></div>
+
+    <div id="mobile-app" style="display:none;">
+      <div class="mobile-card">
+        <label for="comp-select">Tävling</label>
+        <select id="comp-select"></select>
+
+        <label for="pool-select">Pool</label>
+        <select id="pool-select" style="margin-bottom:0;"></select>
+      </div>
+
+      <div id="stage-box"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { ref, get, set, update } from "https://www.gstatic.com/firebasejs/10.7.0/firebase-database.js";
+    import { db, watchAuth, logout, canAccessCompetition } from "../js/auth.js";
+    import { escapeHtml } from "../js/firebase-config.js";
+    import {
+      ensureEndActivity,
+      findNextActiveIndex,
+      findPrevActiveIndex,
+      buildPoolDisplay
+    } from "../js/queue-logic.js";
+
+    const userInfo = document.getElementById("user-info");
+    const guardMsg = document.getElementById("guard-msg");
+    const mobileApp = document.getElementById("mobile-app");
+    const compSelect = document.getElementById("comp-select");
+    const poolSelect = document.getElementById("pool-select");
+    const stageBox = document.getElementById("stage-box");
+    const logoutBtn = document.getElementById("logout-btn");
+
+    let currentCompId = null;
+    let currentPoolId = null;
+    let currentPool = null;
+
+    logoutBtn.addEventListener("click", () => logout());
+
+    function formatItem(item) {
+      if (!item) return { title: "–", sub: "" };
+      const prefix = item.startOrder != null ? `#${item.startOrder} · ` : "";
+      return {
+        title: `${prefix}${item.name || ""}`,
+        sub: item.branch || (item.type === "activity" ? "Aktivitet" : "")
+      };
+    }
+
+    async function publishPool(poolObj) {
+      const items = Array.isArray(poolObj.items) ? poolObj.items : [];
+      await set(ref(db, `public/pools/${currentCompId}/${currentPoolId}`), buildPoolDisplay(poolObj, items));
+    }
+
+    function renderStage() {
+      if (!currentCompId || !currentPoolId || !currentPool) {
+        stageBox.innerHTML = `<div class="mobile-card empty">Ingen pool vald.</div>`;
+        return;
+      }
+
+      const items = Array.isArray(currentPool.items) ? currentPool.items : [];
+      const status = currentPool.status || "idle";
+      const idx = typeof currentPool.currentIndex === "number" ? currentPool.currentIndex : 0;
+
+      if (status === "finished") {
+        stageBox.innerHTML = `
+          <div class="mobile-card" style="text-align:center;">
+            <div class="badge finished" style="margin-bottom:10px;">Avslutad</div>
+            <div style="font-size:1.3rem; font-weight:700;">Poolen är avslutad</div>
+          </div>
+        `;
+        return;
+      }
+
+      if (status === "idle") {
+        const hasAnyActive = findNextActiveIndex(items, 0) !== -1;
+        stageBox.innerHTML = `
+          <div class="mobile-card" style="text-align:center;">
+            <div class="badge" style="margin-bottom:12px;">Ej startad</div>
+            <button id="m-start-btn" type="button" style="width:100%; padding:18px; font-size:1.15rem;" ${hasAnyActive ? "" : "disabled"}>
+              ▶ Starta pool
+            </button>
+          </div>
+        `;
+        const startBtn = document.getElementById("m-start-btn");
+        if (startBtn) {
+          startBtn.addEventListener("click", async () => {
+            const normalized = ensureEndActivity(items);
+            const firstIdx = findNextActiveIndex(normalized, 0);
+            if (firstIdx === -1) return;
+            const updated = { ...currentPool, items: normalized, status: "active", currentIndex: firstIdx };
+            await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), {
+              items: normalized,
+              status: "active",
+              currentIndex: firstIdx
+            });
+            await publishPool(updated);
+            currentPool = updated;
+            renderStage();
+          });
+        }
+        return;
+      }
+
+      const currentItem = items[idx] && !items[idx].scratched ? items[idx] : null;
+      const nextIdx = findNextActiveIndex(items, idx + 1);
+      const prevIdx = findPrevActiveIndex(items, idx);
+      const nextItem = nextIdx !== -1 ? items[nextIdx] : null;
+      const isAtEnd = nextIdx === -1;
+
+      const curFmt = formatItem(currentItem);
+      const nextFmt = formatItem(nextItem);
+
+      stageBox.innerHTML = `
+        <div class="mobile-current">
+          <div class="kicker">Aktuellt lag</div>
+          <div class="name">${escapeHtml(curFmt.title)}</div>
+          ${curFmt.sub ? `<div class="sub">${escapeHtml(curFmt.sub)}</div>` : ""}
+        </div>
+
+        <div class="mobile-next">
+          <div class="kicker">Nästa lag</div>
+          <div class="name">${nextItem ? escapeHtml(nextFmt.title) : `<span class="empty">Inget nästa lag</span>`}</div>
+          ${nextItem && nextFmt.sub ? `<div class="sub">${escapeHtml(nextFmt.sub)}</div>` : ""}
+        </div>
+
+        <div class="mobile-controls">
+          <button id="m-back-btn" class="secondary" type="button" ${prevIdx === -1 ? "disabled" : ""}>
+            ⏮ Backa
+          </button>
+          ${isAtEnd
+            ? `<button id="m-finish-btn" class="danger" type="button">■ Avsluta</button>`
+            : `<button id="m-next-btn" type="button">⏭ Nästa</button>`
+          }
+        </div>
+      `;
+
+      const backBtn = document.getElementById("m-back-btn");
+      if (backBtn) {
+        backBtn.addEventListener("click", async () => {
+          if (prevIdx === -1) return;
+          const updated = { ...currentPool, currentIndex: prevIdx };
+          await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { currentIndex: prevIdx });
+          await publishPool(updated);
+          currentPool = updated;
+          renderStage();
+        });
+      }
+
+      const nextBtn = document.getElementById("m-next-btn");
+      if (nextBtn) {
+        nextBtn.addEventListener("click", async () => {
+          if (nextIdx === -1) return;
+          const updated = { ...currentPool, currentIndex: nextIdx };
+          await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { currentIndex: nextIdx });
+          await publishPool(updated);
+          currentPool = updated;
+          renderStage();
+        });
+      }
+
+      const finishBtn = document.getElementById("m-finish-btn");
+      if (finishBtn) {
+        finishBtn.addEventListener("click", async () => {
+          if (!confirm("Avsluta poolen?")) return;
+          const updated = { ...currentPool, status: "finished" };
+          await update(ref(db, `pools/${currentCompId}/${currentPoolId}`), { status: "finished" });
+          await publishPool(updated);
+          currentPool = updated;
+          renderStage();
+        });
+      }
+    }
+
+    async function loadPools() {
+      if (!currentCompId) return;
+      const snap = await get(ref(db, `pools/${currentCompId}`));
+      const pools = snap.val() || {};
+      const entries = Object.entries(pools);
+
+      poolSelect.innerHTML = entries.length
+        ? entries.map(([pid, p]) => `<option value="${escapeHtml(pid)}">${escapeHtml(p.name || pid)}</option>`).join("")
+        : `<option value="">– Ingen pool –</option>`;
+
+      const urlPool = new URLSearchParams(window.location.search).get("pool");
+      if (urlPool && pools[urlPool]) {
+        poolSelect.value = urlPool;
+      }
+
+      currentPoolId = poolSelect.value || null;
+      await loadCurrentPool();
+    }
+
+    async function loadCurrentPool() {
+      if (!currentCompId || !currentPoolId) {
+        currentPool = null;
+        renderStage();
+        return;
+      }
+      const snap = await get(ref(db, `pools/${currentCompId}/${currentPoolId}`));
+      currentPool = snap.val();
+      renderStage();
+    }
+
+    compSelect.addEventListener("change", async () => {
+      currentCompId = compSelect.value || null;
+      await loadPools();
+    });
+
+    poolSelect.addEventListener("change", async () => {
+      currentPoolId = poolSelect.value || null;
+      await loadCurrentPool();
+    });
+
+    watchAuth(async (user, access) => {
+      if (!user) {
+        window.location.href = "index.html";
+        return;
+      }
+
+      logoutBtn.style.display = "inline-flex";
+      userInfo.textContent = `${user.email} (${access.role || "ingen roll"})`;
+
+      const snap = await get(ref(db, "competitions"));
+      const allComps = snap.val() || {};
+      const allowed = Object.entries(allComps).filter(([cid]) => canAccessCompetition(access, cid));
+
+      if (!allowed.length) {
+        guardMsg.style.display = "block";
+        guardMsg.innerHTML = `<p class="err">Ditt konto saknar behörighet till någon tävling.</p>`;
+        mobileApp.style.display = "none";
+        return;
+      }
+
+      guardMsg.style.display = "none";
+      mobileApp.style.display = "block";
+
+      const urlComp = new URLSearchParams(window.location.search).get("comp");
+      compSelect.innerHTML = allowed.map(([cid, c]) => `<option value="${escapeHtml(cid)}">${escapeHtml(c.name || cid)}</option>`).join("");
+      if (urlComp && allowed.some(([cid]) => cid === urlComp)) {
+        compSelect.value = urlComp;
+      }
+      currentCompId = compSelect.value;
+      await loadPools();
+    });
+  </script>
+</body>
+</html>
